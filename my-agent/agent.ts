@@ -5,15 +5,19 @@ import {
   type FunctionDeclaration,
   type Part,
 } from "@google/genai";
+import readline from "node:readline/promises";
+import { stdin, stdout } from "node:process";
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-const MODEL = process.env.GEMINI_MODEL ?? "gemini-4-hydrogen";
-// MODELS
-// gemini-2.0-flash-lite
-// gemini-3.5-flash-lite
-// gemini-4-hydrogen
-// gemini-3.8-flash
+// const MODEL = process.env.GEMINI_MODEL ?? "gemini-4-hydrogen";
+const MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-2.0-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+];
 
+let currentModel = process.env.GEMINI_MODEL ?? MODELS[0];
 // 1. describe the tools to the model
 const getTime: FunctionDeclaration = {
   name: "get_time",
@@ -43,18 +47,56 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 5): Promise<T> {
   }
 }
 
+// 5. helpers for runAgent
+const canSwitchModel = (err: any) => [503, 429, 404].includes(err?.status);
+
+async function askForModel(): Promise<string | null> {
+  const rl = readline.createInterface({ input: stdin, output: stdout });
+  try {
+    while (true) {
+      console.log(`\n"${currentModel}" is unavailable. available models:`);
+      MODELS.forEach((m, i) =>
+        console.log(` ${i + 1}. ${m}${m === currentModel ? " (current)" : ""}`),
+      );
+      const answer = (
+        await rl.question("enter a number to switch, or press enter to quit: ")
+      ).trim();
+      if (!answer) return null;
+      const picked = MODELS[Number(answer) - 1];
+      if (picked) return picked;
+      console.log("invalid choice, try again");
+    }
+  } finally {
+    rl.close();
+  }
+}
+
+async function generate(contents: Content[]) {
+  while (true) {
+    try {
+      return await withRetry(() =>
+        ai.models.generateContent({
+          model: currentModel,
+          contents,
+          config: { tools: [{ functionDeclarations: [getTime] }] },
+        }),
+      );
+    } catch (error: any) {
+      if (!canSwitchModel(error)) throw error;
+      const next = await askForModel();
+      if (!next) throw error;
+      currentModel = next;
+      console.log(`switched to ${currentModel}\n`);
+    }
+  }
+}
+
 // 3. the agent loop
 async function runAgent(task: string): Promise<string> {
   const contents: Content[] = [{ role: "user", parts: [{ text: task }] }];
 
   for (let step = 0; step < 10; step++) {
-    const res = await withRetry(() =>
-      ai.models.generateContent({
-        model: MODEL,
-        contents,
-        config: { tools: [{ functionDeclarations: [getTime] }] },
-      }),
-    );
+    const res = await generate(contents);
 
     const calls = res.functionCalls;
 
