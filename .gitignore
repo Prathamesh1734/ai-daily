@@ -46,3 +46,5 @@ lib/
 *.njsproj
 *.sln
 *.sw?
+
+memory.json
